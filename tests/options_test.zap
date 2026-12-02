@@ -14,7 +14,7 @@ def text_payload(int64 length) -> bytes:
 
 def header_golden(int64 length, bytes str_header, bytes bin_header, bytes raw_header):
     auto payload = text_payload(length)
-    auto text = Value.Str(str(payload))
+    auto text = Value.Str(str(payload, "utf-8"))
     auto binary = Value.Bin(payload)
     auto legacy = Packer(use_bin_type=False)
     check(packb(text) == str_header + payload, "modern string width " + str(length))

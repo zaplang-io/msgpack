@@ -10,7 +10,7 @@ def encode_note(Note note) -> msgpack.ExtType:
 def decode_note(int64 code, bytes payload) -> Note:
     if code != 42:
         raise ValueError("Expected Note extension code 42")
-    return Note(str(payload))
+    return Note(str(payload, "utf-8"))
 
 def main():
     auto wire = msgpack.packb_with_default[Note](Note("hello"), default=encode_note)

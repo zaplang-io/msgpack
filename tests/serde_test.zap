@@ -226,3 +226,39 @@ def test_unpack_rejects_an_unknown_variant_tag():
     except ValueError:
         raised = True
     _ok(raised, "an unknown enum variant tag raises ValueError")
+
+# Repeat a string by binary doubling, to build a str8-width field payload.
+def _srepeat(str unit, int64 count) -> str:
+    auto output = ""
+    while count > 0:
+        if count % 2 == 1:
+            output = output + unit
+        count = count // 2
+        if count > 0:
+            unit = unit + unit
+    return output
+
+struct SerdeText:
+    str text
+
+# Regression guard for zap#2178 in the streaming reader: `Reader.read_str` must
+# decode the field payload via `str(payload, "utf-8")`, not the one-arg form that
+# now yields the `b'...'` repr. Covers ASCII, multibyte, empty, and str8-width.
+@test
+def test_str_field_decodes_to_text_not_repr():
+    for sample in ["foobar", "péq", "日本語", "🎉", "", _srepeat("a", 40)]:
+        auto r = unpack[SerdeText](pack(SerdeText(sample)))
+        _ok(r.text == sample, "str field round-trips to text")
+    auto r2 = unpack[SerdeText](pack(SerdeText("foobar")))
+    _ok(r2.text != "b'foobar'", "str field is text, not the bytes repr")
+
+@test
+def test_str_field_invalid_utf8_raises():
+    # The `text` field value is a fixstr (0xa1) holding a lone 0xff — not UTF-8.
+    auto wire = bytes([0x81, 0xa4]) + b"text" + bytes([0xa1, 0xff])
+    bool raised = False
+    try:
+        auto _r = unpack[SerdeText](wire)
+    except Exception:
+        raised = True
+    _ok(raised, "a str field with invalid UTF-8 raises")

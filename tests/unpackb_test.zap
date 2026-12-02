@@ -79,6 +79,128 @@ def test_raw_text_and_map_keys():
             check(packb(permissive) == map_wire, "nonstrict accepts arbitrary key")
     fails(bytes([0x81, 0xa1, 0x6b, 0x91, 0x81, 1, 2]), "format", "strict checks nested map keys")
 
+def expect_str(Value value, str expected, str label):
+    match value:
+        case Value.Str(text):
+            check(text == expected, label)
+        case _:
+            raise ValueError("Expected Str: " + label)
+
+# Repeat a string by binary doubling (mirrors the bytes `repeat` helper), so the
+# length-class tests can build str8/str16/str32 payloads without huge literals.
+def str_repeat(str unit, int64 count) -> str:
+    auto output = ""
+    while count > 0:
+        if count % 2 == 1:
+            output = output + unit
+        count = count // 2
+        if count > 0:
+            unit = unit + unit
+    return output
+
+# Wrap a UTF-8 payload in a MessagePack string header of a chosen length class
+# (0 = fixstr, 1 = str8, 2 = str16, 3 = str32). This forces each width so the
+# decoder's handling of every str length class is exercised with the same text,
+# independent of the encoder's minimal-width choice.
+def str_wire(bytes payload, int64 cls) -> bytes:
+    auto n = len(payload)
+    if cls == 0:
+        return bytes([0xa0 + n]) + payload
+    if cls == 1:
+        return bytes([0xd9, n & 0xff]) + payload
+    if cls == 2:
+        return bytes([0xda, (n >> 8) & 0xff, n & 0xff]) + payload
+    return bytes([0xdb, (n >> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]) + payload
+
+# Regression guard for zap#2178: one-arg `str(bytes)` now yields the `b'...'`
+# repr, so `Decoder._text` must decode via `str(payload, "utf-8")`. Before the
+# fix each decoded string came back as the repr (e.g. `b'foobar'`) and the
+# invalid-UTF-8 error path was dead code. These assertions pin the exact decoded
+# text (never the repr) across every length class, content kind, and nesting,
+# and reassert that malformed UTF-8 raises FormatError again.
+@test
+def test_string_payload_decodes_to_text():
+    # Smallest reproduction: a fixstr must decode to its text, not the repr.
+    expect_str(unpackb(bytes([0xa6]) + b"foobar"), "foobar", "fixstr decodes to text")
+    match unpackb(bytes([0xa6]) + b"foobar"):
+        case Value.Str(text):
+            check(text != "b'foobar'", "decoded string is text, not the bytes repr")
+        case _:
+            raise ValueError("Expected Str for repr guard")
+
+    # Empty string across the fixstr/str8/str16/str32 length classes.
+    for cls in [0, 1, 2, 3]:
+        expect_str(unpackb(str_wire(b"", cls)), "", "empty string, class " + str(cls))
+
+    # ASCII content forced through every length class with the same text.
+    for cls in [0, 1, 2, 3]:
+        expect_str(unpackb(str_wire(b"foobar", cls)), "foobar", "ASCII, class " + str(cls))
+
+    # Multibyte UTF-8 (2-byte, 3-byte, and a 4-byte emoji) through every class.
+    list[str] samples = ["péq", "日本語", "🎉", "aé中🎉z"]
+    for sample in samples:
+        auto payload = bytes(sample)
+        for cls in [0, 1, 2, 3]:
+            expect_str(unpackb(str_wire(payload, cls)), sample, "multibyte " + sample + ", class " + str(cls))
+
+    # Length-class boundaries: fixstr max (31), str8 (32 and 255), str16 (256 and
+    # 65535), str32 (65536). Build the canonical wire via the encoder and confirm
+    # both the chosen tag and that the decode returns the exact text.
+    auto fix31 = str_repeat("a", 31)
+    check(packb(Value.Str(fix31))[0] == 0xbf, "length 31 encodes as fixstr")
+    expect_str(unpackb(packb(Value.Str(fix31))), fix31, "fixstr max length 31 round-trips")
+
+    auto s32 = str_repeat("a", 32)
+    check(packb(Value.Str(s32))[0] == 0xd9, "length 32 encodes as str8")
+    expect_str(unpackb(packb(Value.Str(s32))), s32, "str8 lower boundary round-trips")
+
+    auto s255 = str_repeat("a", 255)
+    check(packb(Value.Str(s255))[0] == 0xd9, "length 255 encodes as str8")
+    expect_str(unpackb(packb(Value.Str(s255))), s255, "str8 upper boundary round-trips")
+
+    auto s256 = str_repeat("a", 256)
+    check(packb(Value.Str(s256))[0] == 0xda, "length 256 encodes as str16")
+    expect_str(unpackb(packb(Value.Str(s256))), s256, "str16 lower boundary round-trips")
+
+    auto s65535 = str_repeat("a", 65535)
+    check(packb(Value.Str(s65535))[0] == 0xda, "length 65535 encodes as str16")
+    expect_str(unpackb(packb(Value.Str(s65535))), s65535, "str16 upper boundary round-trips")
+
+    auto s65536 = str_repeat("a", 65536)
+    check(packb(Value.Str(s65536))[0] == 0xdb, "length 65536 encodes as str32")
+    expect_str(unpackb(packb(Value.Str(s65536))), s65536, "str32 lower boundary round-trips")
+
+    # Nested in an array and a map, so the fix holds below the top level too.
+    match unpackb(packb(Value.Array([Value.Str("péq"), Value.Str("foobar")]))):
+        case Value.Array(items):
+            check(len(items) == 2, "array length")
+            expect_str(items[0], "péq", "array element 0 decodes to text")
+            expect_str(items[1], "foobar", "array element 1 decodes to text")
+        case _:
+            raise ValueError("Expected Array")
+    match unpackb(packb(Value.Map([(Value.Str("k"), Value.Str("🎉"))]))):
+        case Value.Map(pairs):
+            check(len(pairs) == 1, "map length")
+            expect_str(pairs[0][0], "k", "map key decodes to text")
+            expect_str(pairs[0][1], "🎉", "map value decodes to text")
+        case _:
+            raise ValueError("Expected Map")
+
+    # Malformed UTF-8 must raise FormatError again (dead error path, restored by
+    # the two-arg decode) — across length classes, and nested inside a map value.
+    fails(str_wire(bytes([0xff]), 0), "format", "fixstr invalid UTF-8 raises")
+    fails(str_wire(bytes([0xc3, 0x28]), 0), "format", "fixstr invalid continuation raises")
+    fails(str_wire(bytes([0xed, 0xa0, 0x80]), 0), "format", "fixstr UTF-16 surrogate raises")
+    fails(str_wire(bytes([0xc0, 0x80]), 0), "format", "fixstr overlong encoding raises")
+    fails(str_wire(bytes([0xff, 0xfe]), 1), "format", "str8 invalid UTF-8 raises")
+    fails(bytes([0x81, 0xa1, 0x6b]) + str_wire(bytes([0xff]), 0), "format", "invalid UTF-8 map value raises")
+    # Raw mode keeps the undecoded bytes rather than raising.
+    match unpackb(str_wire(bytes([0xff, 0xfe]), 0), raw=True):
+        case Value.Bin(payload):
+            check(payload == bytes([0xff, 0xfe]), "raw mode bypasses UTF-8 validation")
+        case _:
+            raise ValueError("Expected Bin in raw mode")
+
 def check_prefixes(bytes wire):
     auto end = 0
     while end < len(wire):

@@ -469,7 +469,7 @@ struct _Decoder:
             return Value.Bin(payload)
         auto text = ""
         try:
-            text = str(payload)
+            text = str(payload, "utf-8")
         except Exception:
             raise FormatError("MessagePack string is not valid UTF-8")
         return Value.Str(text)
@@ -1105,7 +1105,7 @@ struct MsgpackDeserializer:
             length = int64(self.dec._word(_length_width(tag)))
         else:
             raise FormatError("msgpack.unpack: expected a string for field '" + field + "'")
-        return str(self.dec._payload(length))
+        return str(self.dec._payload(length), "utf-8")
 
     def read_bool(self, str field) -> bool:
         self._skip_key()
@@ -1148,7 +1148,7 @@ struct MsgpackDeserializer:
             length = int64(self.dec._word(_length_width(tag)))
         else:
             raise FormatError("msgpack.unpack: expected an enum variant tag (string)")
-        return str(self.dec._payload(length))
+        return str(self.dec._payload(length), "utf-8")
 
     def begin_seq(self, str field) -> int64:
         self._skip_key()
