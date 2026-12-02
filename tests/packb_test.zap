@@ -80,7 +80,7 @@ def repeat(bytes unit, int64 count) -> bytes:
 
 def text_length(int64 length, bytes header):
     auto payload = repeat(b"x", length)
-    golden(Value.Str(str(payload)), header + payload, "str length " + str(length))
+    golden(Value.Str(str(payload, "utf-8")), header + payload, "str length " + str(length))
 
 def binary_length(int64 length, bytes header):
     auto payload = repeat(bytes([0, 128, 255]), length // 3) + repeat(bytes([255]), length % 3)

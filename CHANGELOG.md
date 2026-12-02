@@ -2,6 +2,12 @@
 
 ## 0.1.0 (Unreleased)
 
+- Fixed string decoding broken by zaplang-io/zap#2178 (#36). That change made
+  one-arg `str(bytes)` return the CPython `b'...'` repr instead of UTF-8-decoding,
+  so decoded MessagePack strings came back as `b'foobar'` and the invalid-UTF-8
+  error path was dead code. `Decoder._text` and the streaming `Reader.read_str` /
+  `read_variant` now decode via `str(payload, "utf-8")`, restoring both the
+  decoded text and the `FormatError` on malformed UTF-8.
 - Serializer encode perf (#32): `MsgpackSerializer._finish` now pops the frame
   stack in O(1) instead of re-slicing all four stack lists on every `end_*`. On a
   {int64; list×20; dict×5} payload this takes typed encode from ~8-10% slower than
